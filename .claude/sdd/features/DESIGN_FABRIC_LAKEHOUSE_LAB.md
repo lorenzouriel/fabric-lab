@@ -888,7 +888,7 @@ def normalise(df: DataFrame, dialect: str) -> DataFrame:
     # Unmapped operations deliberately survive with _ct = NULL rather than being
     # filtered: both vocabularies are only partly verified, so an unknown value must
     # fail loudly. tests/unit/test_changetype_vocab.py asserts zero NULL _ct.
-
+```
 
 ### Pattern 3: File ingestion keyed on file identity (ADR-6)
 
