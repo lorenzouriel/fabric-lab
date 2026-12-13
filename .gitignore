@@ -1,0 +1,37 @@
+# Secrets and local configuration
+*.env
+.env.*
+!.env.example
+secrets/
+*.pfx
+*.key
+local.settings.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+
+# Power BI / Fabric local artifacts
+*.pbix
+*.pbit
+.pbi/localSettings.json
+*.cache.abf
+*.SemanticModel/.pbi/cache.abf
+
+# Data — never commit extracts
+*.parquet
+*.csv.gz
+output/
+data/
+!platform/ingestion/metadata/*.csv
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
