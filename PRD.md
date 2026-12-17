@@ -10,7 +10,7 @@
 **Business Layer:** Enterprise Business Ontology  
 **Orchestration:** Fabric Data Factory  
 **Real-time Processing:** Fabric Real-Time Intelligence  
-**DevOps:** GitHub Actions or Azure DevOps  
+**DevOps:** GitHub Actions  
 **Status:** Architecture and requirements definition
 
 ---
@@ -288,7 +288,7 @@ Both ingestion patterns will feed the centralized Fabric analytical ecosystem.
 
 The Eventhouse will additionally support direct real-time operational queries and dashboards.
 
-Historical telemetry will also be retained in the Lakehouse according to the retention and storage strategy.
+Historical telemetry will also be retained in the Lakehouse: 30 days in the Eventhouse, then 90 days or 1 year in the Lakehouse depending on the dataset (ADR 0018).
 
 ## 3.2 Microsoft Fabric Components
 
@@ -297,6 +297,7 @@ Historical telemetry will also be retained in the Lakehouse according to the ret
 | OneLake | Centralized storage |
 | Fabric Lakehouse | Bronze and Silver |
 | Fabric Warehouse | Gold analytical layer |
+| Fabric SQL database | Ingestion registry, watermarks, operational metadata |
 | Fabric Data Factory | Batch ingestion and orchestration |
 | Fabric Notebooks | Spark transformations |
 | Fabric Eventstream | Real-time ingestion and routing |
@@ -306,8 +307,8 @@ Historical telemetry will also be retained in the Lakehouse according to the ret
 | Semantic Models | Governed business consumption |
 | TMDL | Semantic model source definitions |
 | Activator | Event-driven alerts and actions |
-| Git integration | Source control |
-| Deployment Pipelines | Environment promotion |
+| Git | Source control |
+| fabric-cicd | Deployment to every environment |
 
 ---
 
@@ -368,45 +369,36 @@ Physical ingestion will be used where independent retention, snapshot preservati
 
 # 5. Workspace Architecture
 
-The platform will separate environments and data layers.
+The platform separates environments by workspace. Data layers are separated by Fabric item
+and workspace folder.
 
 ## 5.1 Proposed Workspaces
 
-### Development
+One workspace per environment:
 
-- RCD_BRONZE_DEV
-- RCD_SILVER_DEV
-- RCD_GOLD_DEV
-- RCD_BI_DEV
+| Environment | Workspace |
+|---|---|
+| Development | `RCD_DEV` |
+| Quality Assurance | `RCD_QA` |
+| Production | `RCD_PRD` |
 
-### Quality Assurance
-
-- RCD_BRONZE_QA
-- RCD_SILVER_QA
-- RCD_GOLD_QA
-- RCD_BI_QA
-
-### Production
-
-- RCD_BRONZE_PRD
-- RCD_SILVER_PRD
-- RCD_GOLD_PRD
-- RCD_BI_PRD
+Bronze, Silver, Gold, BI and real-time items live in the same workspace.
 
 Additional operational resources may be organized into dedicated workspaces when needed.
 
-## 5.2 Workspace Responsibilities
+## 5.2 Layer Responsibilities
 
-| Workspace | Responsibilities |
-|---|---|
-| Bronze | Raw ingestion and preservation |
-| Silver | Standardization and reconciliation |
-| Gold | Enterprise analytical Warehouse |
-| BI | Semantic models and reports |
+| Workspace folder | Main items | Responsibilities |
+|---|---|---|
+| `bronze` | `RCD_BRONZE` Lakehouse, `RCD_OPERATIONS` SQL database | Raw ingestion and preservation |
+| `silver` | `RCD_SILVER` Lakehouse | Standardization and reconciliation |
+| `gold` | `RCD_GOLD` Warehouse | Enterprise analytical Warehouse |
+| `bi` | Semantic models, reports | Business consumption |
+| `realtime` | Eventstream, Eventhouse, dashboards | Telemetry ingestion and live monitoring |
 
-The architecture should avoid unnecessary workspace proliferation.
-
-Access permissions must follow the principle of least privilege.
+Access permissions must follow the principle of least privilege. A workspace role applies to
+every layer in the environment, so consumers receive item or app permissions, not workspace
+roles.
 
 ---
 
@@ -420,7 +412,8 @@ Instead of creating an independent pipeline for every source table, the framewor
 
 ### Proposed ingestion metadata
 
-`bronze.metadata.ingestion_config`
+`metadata.ingestion_config`, in the `RCD_OPERATIONS` Fabric SQL database (§15.2). The source
+of truth is `fabric/ingestion/metadata/ingestion_config.csv`.
 
 | Column | Description |
 |---|---|
@@ -434,10 +427,12 @@ Instead of creating an independent pipeline for every source table, the framewor
 | load_strategy | Full, incremental, CDC, snapshot |
 | primary_key | Source identifier |
 | watermark_column | Incremental extraction column |
-| last_watermark | Last successful position |
 | is_active | Execution status |
 | frequency | Expected frequency |
 | execution_group | Pipeline grouping |
+
+The last successful position of each table is kept separately in `table_watermarks`, so that
+deploying configuration cannot reset it.
 
 ### Pipeline architecture
 
@@ -484,17 +479,15 @@ The framework must support:
 
 | Strategy | Application |
 |---|---|
-| Full load | Initial ingestion and small reference datasets |
-| Incremental | Tables with reliable update timestamps |
-| CDC | Databases and connectors supporting change capture |
+| Full | Dimension tables and files |
+| Incremental | Database fact tables, by date with a 60-day lookback |
 | Snapshot | Periodic state-based datasets |
 | Streaming | Continuous logs, traces, and metrics |
 
-PostgreSQL and SQL Server should use CDC where supported and appropriate.
+Database loads append to Bronze only the rows that are new or changed by key. CDC and
+Mirroring are not used for the current sources.
 
-Watermark-based extraction will be the fallback for sources and tables where CDC is unavailable or unsuitable.
-
-MongoDB will use a compatible change-stream or incremental extraction strategy after validation.
+The first load of each table is a full read.
 
 ## 6.3 Ingestion Frequency
 
@@ -532,7 +525,7 @@ RCD_BRONZE
 |       +-- orders/
 |
 +-- sqlserver/
-|   +-- rcd_erp/
+|   +-- rcd_corp/
 |       +-- transactions/
 |       +-- expenses/
 |
@@ -556,7 +549,7 @@ The logical layout must be adapted to the actual ingestion connector and Fabric 
 
 ## 7.3 Bronze Metadata
 
-Each ingestion process should capture:
+Each batch ingestion process should capture:
 
 - `_source_system`
 - `_source_schema`
@@ -569,19 +562,38 @@ Each ingestion process should capture:
 
 These fields will provide lineage, auditability, and traceability.
 
-Raw source payloads must be preserved separately from ingestion metadata whenever exact source fidelity is required.
+Telemetry arrives as a stream and requires only `_source_system`, `_ingestion_timestamp` and
+the original payload.
+
+`_record_hash` covers source values only, never the metadata columns.
 
 ## 7.4 Bronze Requirements
 
 - Preserve original source values.
 - Preserve source identifiers.
 - Capture ingestion timestamps.
+- Append only: loads add rows and do not update or delete earlier ones. A rerun replaces only
+  its own batch.
 - Support historical reprocessing.
 - Support idempotent ingestion.
 - Support failed-load recovery.
 - Track schema evolution.
 - Maintain ingestion execution history.
 - Avoid applying business transformations.
+- Allow erasure or anonymisation of personal data on a valid privacy request, as the exception
+  to append only.
+
+## 7.5 Fidelity by Source
+
+| Source | What Bronze keeps |
+|---|---|
+| Relational databases | Typed Delta tables with the source types; text only where Delta cannot hold the value exactly |
+| MongoDB | Each whole document as a JSON string |
+| CSV, XLSX | The original file and a table loaded from it with text columns |
+| Parquet | The original file and the table loaded from it |
+| Telemetry | The original payload |
+
+File sources load only when the file changes.
 
 ---
 
@@ -597,14 +609,14 @@ Silver is responsible for reconciling entities across different operational syst
 
 | Domain | Main datasets |
 |---|---|
-| Customer | customers, leads, social_accounts, reviews |
+| Customer | customers, leads, reviews |
 | Product | products, order_items, shopping_cart_events |
 | Sales | orders, payments, invoices, returns |
 | Finance | transactions, expenses, budgets, fx_rates |
 | Inventory | stock_movements, inventory_snapshots, warehouses |
 | Operations | production_runs, quality_checks, maintenance_events |
 | Workforce | employees, attendance, performance_reviews |
-| Marketing | campaigns, campaign_events, social_posts, social_ad_spend |
+| Marketing | campaigns, campaign_events, social_accounts, social_posts, social_ad_spend |
 | Customer Service | tickets, ticket_messages, call_center_calls |
 | Logistics | shipments, suppliers, purchase_orders |
 | Digital | web_sessions, app_logs, api_requests |
@@ -650,19 +662,21 @@ A customer may exist in PostgreSQL and MongoDB with different identifiers.
 
 Silver must establish a unified customer identity while retaining original source identifiers.
 
-Proposed fields:
+Each matched entity has two tables:
 
-- customer_sk
-- customer_business_id
-- source_system
-- source_customer_id
-- matching_rule
-- matching_confidence
-- valid_from
-- valid_to
-- is_current
+| Table | Proposed fields |
+|---|---|
+| `customer` | customer_sk, customer_business_id, canonical attributes, valid_from, valid_to, is_current |
+| `customer_xref` | source_system, source_object, source_customer_id, customer_sk, matching_rule, matching_confidence |
 
-Matching rules must be formally defined.
+Matching uses fixed rules, from strongest to weakest: an identifier the sources already share,
+a verified identifier such as a tax ID, then email together with a second attribute. Anything
+weaker stays unmatched.
+
+The xref table is persisted, so that reprocessing does not change surrogate keys and a wrong
+merge can be reversed.
+
+Matching rules must be formally defined per entity.
 
 Email matching alone must not be treated as sufficient proof of identity.
 
@@ -751,15 +765,17 @@ The dimensional modeling standard must include:
 
 ## 9.4 Example: Sales Star Schema
 
+Grain: one row per order line, from `order_items` joined to `orders`. All amounts are BRL.
+
 FactSales:
 
 - DateKey
 - CustomerKey
 - ProductKey
 - StoreKey
-- EmployeeKey
 - ChannelKey
 - OrderKey
+- OrderStatus
 - Quantity
 - SalesAmount
 - DiscountAmount
@@ -771,7 +787,6 @@ Related dimensions:
 - DimCustomer
 - DimProduct
 - DimStore
-- DimEmployee
 - DimChannel
 
 The platform must promote consistent dimensions across different fact tables.
@@ -847,6 +862,8 @@ Applications and Infrastructure
 ```
 
 The collector should support multiple exporters so that existing Grafana observability remains available while Fabric receives the telemetry directly.
+
+The platform keeps its own copy of the collector configuration, mounted by a Docker Compose override, so the source project is not changed. The Fabric exporter has its own persistent queue.
 
 The architecture must not depend on periodically extracting data from Loki, Tempo, or Prometheus when the original telemetry can be exported directly from the collector.
 
@@ -1034,6 +1051,9 @@ DIVIDE(
 )
 ```
 
+**Total Revenue** is the value of order lines on paid orders that weren't cancelled, returned
+or refunded. The sum above must apply that filter.
+
 All official KPI definitions must be validated with business stakeholders.
 
 ## 11.5 TMDL and PBIP
@@ -1103,7 +1123,6 @@ The ontology must define:
 Customer:
 
 - Places Orders.
-- Owns Social Accounts.
 - Receives Invoices.
 - Creates Reviews.
 - Interacts with Customer Service.
@@ -1140,6 +1159,15 @@ The platform must implement security at multiple levels.
 | Semantic Model RLS | Row-level restrictions |
 | Semantic Model OLS | Object-level restrictions |
 
+| Entra ID group | Workspace role | Access |
+|---|---|---|
+| Builders | Development and QA only | Everything in those environments |
+| Production admins and the deployment service principal | Production | Everything |
+| Report users | None | Reports through an app, filtered by RLS |
+
+Tax IDs, email addresses, phone numbers and salaries are not loaded into Gold until a report
+needs them.
+
 ## 13.2 Row-Level Security
 
 The platform must support dynamic RLS using Microsoft Entra identities.
@@ -1150,10 +1178,12 @@ Example security table:
 
 | UserEmail | StoreKey | Role |
 |---|---:|---|
-| manager1@rcd.com | 101 | StoreManager |
-| manager1@rcd.com | 102 | StoreManager |
-| manager2@rcd.com | 201 | StoreManager |
-| finance@rcd.com | 0 | Finance |
+| manager1@rcd.com | 101 | Store |
+| manager1@rcd.com | 102 | Store |
+| manager2@rcd.com | 201 | Store |
+
+Finance and executives belong to a separate `All stores` role and need no rows in this table.
+`StoreKey = 0` means unknown, never "all".
 
 Example DAX:
 
@@ -1212,56 +1242,17 @@ The platform must support Git-based version control, automated testing, code rev
 ```text
 rcd-data-platform/
 |
++-- fabric/                  everything that is deployed
+|   +-- bronze/  silver/  gold/  bi/  realtime/
+|   +-- ingestion/  ontology/  observability/
+|
++-- deploy/
 +-- infrastructure/
-|   +-- environments/
-|   +-- connections/
-|   +-- deployment/
-|
-+-- ingestion/
-|   +-- pipelines/
-|   +-- metadata/
-|   +-- connectors/
-|
-+-- bronze/
-|   +-- notebooks/
-|
-+-- silver/
-|   +-- notebooks/
-|   +-- transformations/
-|   +-- quality/
-|
-+-- gold/
-|   +-- ddl/
-|   +-- procedures/
-|   +-- dimensions/
-|   +-- facts/
-|
-+-- semantic-models/
-|   +-- enterprise/
-|   +-- sales/
-|   +-- finance/
-|   +-- operations/
-|
-+-- ontology/
-|   +-- entities/
-|   +-- relationships/
-|   +-- metrics/
-|   +-- definitions/
-|
-+-- reports/
-|
 +-- tests/
-|   +-- ingestion/
-|   +-- data-quality/
-|   +-- reconciliation/
-|   +-- semantic-model/
-|   +-- security/
-|
 +-- docs/
-    +-- architecture/
-    +-- data-dictionary/
-    +-- runbooks/
 ```
+
+No workspace is connected to Git. CI/CD deploys every environment, Development included.
 
 ## 14.3 Deployment Workflow
 
@@ -1281,7 +1272,7 @@ rcd-data-platform/
 
 The solution must support:
 
-- Git integration.
+- Git version control.
 - TMDL version control.
 - SQL version control.
 - Notebook version control.
@@ -1293,7 +1284,8 @@ The solution must support:
 - Secret management.
 - Rollback procedures.
 
-GitHub Actions and Azure DevOps are candidate implementations.
+GitHub Actions is the implementation. Development deploys from `dev`, QA from `main`, and
+Production is started manually for the commit QA received.
 
 The final platform must distinguish artifact deployment from environment-specific connection, credential, and schedule configuration.
 
@@ -1309,7 +1301,7 @@ The existing Loki, Tempo, Prometheus, and Grafana ecosystem should be reused whe
 
 ## 15.2 Operational Metadata
 
-Proposed operational database or Fabric operational layer:
+Operational database, a Fabric SQL database in the environment workspace:
 
 `RCD_OPERATIONS`
 
@@ -1408,88 +1400,29 @@ Initial performance targets must be validated through representative workloads a
 
 # 18. Implementation Roadmap
 
-## Phase 1 — Architecture and Foundation
+The platform is built in vertical slices, from source to report (ADR 0016).
 
-- Finalize technical architecture.
-- Define Fabric workspaces.
-- Configure environments.
-- Establish Git integration.
-- Configure connectivity.
-- Create Bronze, Silver, and Gold resources.
-- Define security foundations.
+## Phase 1 — Foundation
 
-**Deliverable:** Operational Fabric foundation.
+- Define Fabric workspaces and capacity.
+- Set up CI/CD deployment and the deployment script.
+- Configure the gateway and connections.
+- Create Bronze, Silver, Gold and `RCD_OPERATIONS` items.
 
-## Phase 2 — Source Ingestion
+## Phase 2 — Sales slice
 
-- Connect PostgreSQL.
-- Connect SQL Server.
-- Connect MongoDB.
-- Connect S3 and external files.
-- Implement metadata-driven ingestion.
-- Establish watermark management.
-- Validate all 55 datasets.
+- Ingest customers, products, stores, orders, order_items and payments from PostgreSQL.
+- Build Silver, `FactSales` and its dimensions, and the Sales model with three measures.
+- Test, and deploy to QA.
 
-**Deliverable:** Automated ingestion framework.
+## Phase 3 — MongoDB slice
 
-## Phase 3 — Real-Time Intelligence
+- Ingest reviews and comments, and join them with PostgreSQL data.
 
-- Configure OpenTelemetry exporters.
-- Evaluate Event Hubs.
-- Implement Eventstream.
-- Implement Eventhouse.
-- Route historical telemetry to Lakehouse.
-- Implement KQL queries.
-- Create operational dashboards.
-- Validate latency and recovery.
+## Later phases
 
-**Deliverable:** Real-time observability platform.
-
-## Phase 4 — Silver Engineering
-
-- Standardize schemas.
-- Establish canonical entities.
-- Implement deduplication.
-- Define reconciliation rules.
-- Implement data quality.
-- Establish historical tracking.
-
-**Deliverable:** Trusted Silver data layer.
-
-## Phase 5 — Enterprise Warehouse
-
-- Define fact table grains.
-- Design dimensions.
-- Implement conformed dimensions.
-- Implement fact tables.
-- Establish surrogate keys.
-- Implement SCD Type 2.
-- Validate business metrics.
-
-**Deliverable:** Enterprise Gold Warehouse.
-
-## Phase 6 — Semantic and Governance
-
-- Create semantic models.
-- Implement TMDL.
-- Define business ontology.
-- Implement RLS and OLS.
-- Develop Power BI reports.
-- Validate business definitions.
-- Validate security.
-
-**Deliverable:** Governed analytical consumption layer.
-
-## Phase 7 — Production and CI/CD
-
-- Automate deployments.
-- Implement integration tests.
-- Validate performance.
-- Implement monitoring.
-- Configure production schedules.
-- Establish operational runbooks.
-
-**Deliverable:** Production-ready enterprise data platform.
+Remaining domains, real-time intelligence, semantic and governance work, and production
+rollout. Their order is decided after the Sales slice.
 
 ---
 
@@ -1505,12 +1438,12 @@ The following represent the initial recommendations.
 | Gold | Fabric Warehouse |
 | Batch ingestion | Fabric Data Factory |
 | Batch frequency | 15-minute micro-batch target |
-| PostgreSQL | CDC where supported, watermark fallback |
-| SQL Server | CDC where supported, watermark fallback |
-| MongoDB | Compatible incremental/change-stream extraction |
+| PostgreSQL | Pipelines: full for dimensions, incremental for facts |
+| SQL Server | Pipelines: full for dimensions, incremental for facts |
+| MongoDB | Pipelines: full for dimensions, incremental for facts |
 | External files | Native connectors and OneLake shortcuts where appropriate |
 | Real-time ingestion | OpenTelemetry + Eventstream |
-| Streaming transport | Event Hubs where justified |
+| Streaming transport | Eventstream custom endpoint (Kafka); Event Hubs only if tests show a need |
 | Real-time storage | Fabric Eventhouse |
 | Historical telemetry | Bronze Lakehouse |
 | Transformation | PySpark / Spark SQL |
@@ -1518,7 +1451,7 @@ The following represent the initial recommendations.
 | Semantic layer | Power BI + TMDL |
 | Business ontology | Independent metadata artifact |
 | Security | Entra ID + OneLake/Warehouse security + RLS/OLS |
-| CI/CD | GitHub Actions or Azure DevOps |
+| CI/CD | GitHub Actions |
 | Monitoring | Fabric monitoring + existing Grafana ecosystem |
 
 ---
@@ -1527,16 +1460,16 @@ The following represent the initial recommendations.
 
 These questions must be resolved before the final technical implementation specification.
 
-1. **Database connectivity:** Dedicated On-premises Data Gateway VM or VNet Data Gateway?
-2. **Ingestion strategy:** Hybrid Mirroring + Pipelines + custom connectors, or Pipelines for all database sources?
-3. **Gold architecture:** One enterprise Warehouse with domain schemas, or multiple domain Warehouses?
-4. **CI/CD:** GitHub Actions or Azure DevOps?
-5. **Delivery strategy:** Enterprise architecture from the beginning or incremental MVP?
-6. **Streaming transport:** Event Hubs, direct Eventhouse ingestion, or a hybrid approach?
-7. **Telemetry retention:** Eventhouse for real-time and Lakehouse for long-term historical data, or another arrangement?
-8. **Real-time consumption:** Real-Time Dashboards and Power BI historical reporting, or a narrower initial scope?
-9. **Capacity:** Which Fabric capacity SKU and workload allocation are appropriate?
-10. **Retention and SLAs:** What are the required historical retention periods, freshness targets, and recovery objectives?
+1. **Database connectivity:** Resolved: On-premises Data Gateway (ADR 0012).
+2. **Ingestion strategy:** Resolved: Pipelines for all database sources (ADR 0013).
+3. **Gold architecture:** Resolved: one Warehouse with domain schemas (ADR 0014).
+4. **CI/CD:** Resolved: GitHub Actions (ADR 0015).
+5. **Delivery strategy:** Resolved: vertical slices, Sales first (ADR 0016).
+6. **Streaming transport:** Resolved: Eventstream custom endpoint over Kafka, no Event Hubs (ADR 0017).
+7. **Telemetry retention:** Resolved: Eventhouse 30 days; Lakehouse 90 days for machine_telemetry, app_logs and api_requests, 1 year for the rest; Gold aggregates indefinitely (ADR 0018).
+8. **Real-time consumption:** Resolved: one Real-Time Dashboard and KQL first; Activator alerts and Power BI history later (ADR 0019).
+9. **Capacity:** Building on a Fabric trial; the paid SKU is chosen after the Sales slice is measured (ADR 0020).
+10. **Retention and SLAs:** Resolved as lab defaults: retention from the source retention policy, 1-hour freshness for facts, 1-day recovery time (ADR 0021).
 
 ---
 

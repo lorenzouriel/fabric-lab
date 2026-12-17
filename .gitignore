@@ -28,7 +28,7 @@ venv/
 *.csv.gz
 output/
 data/
-!platform/ingestion/metadata/*.csv
+!fabric/ingestion/metadata/*.csv
 
 # Editors and OS
 .vscode/
