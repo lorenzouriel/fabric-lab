@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Lakehouse",
+    "displayName": "RCD_SILVER",
+    "description": "Standardized data, with entities reconciled across sources."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "2d8f6a14-95c3-4e7b-a1d0-6b3c72f94e58"
+  }
+}
