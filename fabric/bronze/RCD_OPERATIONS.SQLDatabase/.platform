@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SQLDatabase",
+    "displayName": "RCD_OPERATIONS",
+    "description": "Ingestion registry, watermarks, run history and quality results."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "e19a5d37-c408-4b6f-9f21-58d7e0b36ca4"
+  }
+}
