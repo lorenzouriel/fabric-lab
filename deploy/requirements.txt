@@ -1,2 +1,4 @@
 azure-identity==1.27.1
 fabric-cicd==1.6.0
+mssql-python==1.20.0
+requests==2.32.5
